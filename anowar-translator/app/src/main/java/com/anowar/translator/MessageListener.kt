@@ -12,7 +12,6 @@ import android.widget.TextView
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
-import java.util.Locale
 
 class MessageListener : NotificationListenerService() {
     private var translator = Translation.getClient(
@@ -21,6 +20,7 @@ class MessageListener : NotificationListenerService() {
             .setTargetLanguage(com.google.mlkit.nl.translate.TranslateLanguage.BENGALI)
             .build()
     )
+    private var modelReady = false
     private var windowManager: WindowManager? = null
     private var popup: TextView? = null
 
@@ -28,25 +28,31 @@ class MessageListener : NotificationListenerService() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
+            .addOnSuccessListener { modelReady = true }
+            .addOnFailureListener { modelReady = false }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (!modelReady) return
+        if (sbn.packageName == packageName) return
         val extras = sbn.notification.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val message = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         if (message.isBlank() || message.length < 2) return
-        if (sbn.packageName == packageName) return
         if (!message.any { it in 'A'..'Z' || it in 'a'..'z' }) return
-        if (message.contains(Regex("\\b(OTP|one[- ]time password|verification code)\\b", RegexOption.IGNORE_CASE))) return
+
+        // Avoid translating one-time codes and sensitive financial/security notifications.
+        val sensitive = Regex(
+            "\\b(otp|one[- ]time password|verification code|security code|password|passcode|bank|banking|credit card|debit card|account balance|transaction|payment|\$)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        if (sensitive.containsMatchIn(message)) return
 
         translator.translate(message)
-            .addOnSuccessListener { translated ->
-                showPopup(title, message, translated)
-            }
+            .addOnSuccessListener { translated -> showPopup(message, translated) }
     }
 
-    private fun showPopup(title: String, original: String, translated: String) {
+    private fun showPopup(original: String, translated: String) {
         if (!android.provider.Settings.canDrawOverlays(this)) return
         runCatching {
             popup?.let { windowManager?.removeView(it) }
@@ -56,7 +62,10 @@ class MessageListener : NotificationListenerService() {
                 setTextColor(0xFF172B24.toInt())
                 setBackgroundColor(0xFFF4FFF8.toInt())
                 setPadding(28, 24, 28, 24)
-                setOnClickListener { windowManager?.removeView(this); popup = null }
+                setOnClickListener {
+                    runCatching { windowManager?.removeView(this) }
+                    popup = null
+                }
             }
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
